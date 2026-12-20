@@ -175,6 +175,7 @@ async def _run_all(args: argparse.Namespace) -> None:
                 r.replica_id: HttpStreamingBackend(
                     backend_config=cfg.backend.model_copy(update={"base_url": r.base_url}),
                     client=client,
+                    materialize_prompt=args.materialize_prompt,
                 )
                 for r in cfg.routing.replicas
             }
@@ -232,6 +233,7 @@ def main() -> None:
     parser.add_argument("--warmup-requests", type=int, default=5)
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--max-in-flight", type=int, default=8)
+    parser.add_argument("--materialize-prompt", action="store_true")
     parser.add_argument(
         "--out-dir",
         type=Path,

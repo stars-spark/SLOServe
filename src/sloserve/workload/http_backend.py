@@ -31,6 +31,26 @@ class HttpCallTelemetry:
     replica_inflight_at_dispatch: int | None = None
 
 
+def build_prompt_for_request(request: RequestEnvelope) -> str:
+    """Materialize a deterministic prompt matching ``input_tokens`` and optional ``prefix_id``.
+
+    Uses simple space-delimited words (~1 token/word) so vLLM experiences realistic prefill
+    compute and real prefix-cache reuse without requiring an external tokenizer at the router.
+    """
+    target_words = max(1, request.input_tokens)
+    parts: list[str] = []
+    if request.prefix_id:
+        prefix_words = max(1, target_words // 2)
+        tag = f"sys_{request.prefix_id}"
+        parts.extend([tag] * prefix_words)
+    remaining = max(0, target_words - len(parts))
+    if remaining > 0:
+        parts.append(f"req_{request.sequence_id}")
+        if remaining > 1:
+            parts.extend(["token"] * (remaining - 1))
+    return " ".join(parts)
+
+
 class HttpStreamingBackend(AsyncRequestBackend):
     """Send requests to the vLLM OpenAI-compatible streaming endpoint."""
 
@@ -40,12 +60,14 @@ class HttpStreamingBackend(AsyncRequestBackend):
         backend_config: BackendConfig,
         client: httpx.AsyncClient,
         clock: Callable[[], float] = time.monotonic,
+        materialize_prompt: bool = False,
     ) -> None:
         self._url = f"{backend_config.base_url.rstrip('/')}/chat/completions"
         self._model = backend_config.model
         self._request_timeout_s = backend_config.request_timeout_s
         self._client = client
         self._clock = clock
+        self._materialize_prompt = materialize_prompt
         self.telemetry: dict[str, HttpCallTelemetry] = {}
 
     async def send(self, request: RequestEnvelope) -> None:
@@ -55,10 +77,13 @@ class HttpStreamingBackend(AsyncRequestBackend):
         content_delta_count = 0
         usage_output_tokens: int | None = None
 
+        prompt_content = (
+            build_prompt_for_request(request) if self._materialize_prompt else _DETERMINISTIC_PROMPT
+        )
         body = {
             "model": self._model,
             "stream": True,
-            "messages": [{"role": "user", "content": _DETERMINISTIC_PROMPT}],
+            "messages": [{"role": "user", "content": prompt_content}],
             "max_tokens": request.effective_max_output_tokens,
             "temperature": 0,
             "stream_options": {"include_usage": True},
