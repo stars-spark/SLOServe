@@ -26,6 +26,9 @@ class HttpCallTelemetry:
     http_status: int | None = None
     finish_reason: str | None = None
     error: str | None = None
+    replica_id: str | None = None
+    prefix_hit_est: bool | None = None
+    replica_inflight_at_dispatch: int | None = None
 
 
 class HttpStreamingBackend(AsyncRequestBackend):

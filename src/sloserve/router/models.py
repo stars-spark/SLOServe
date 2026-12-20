@@ -28,6 +28,7 @@ class RequestEnvelope:
     prompt_kind: str | None = None
     backend_max_output_tokens: int | None = None
     force_exact_output_tokens: bool = False
+    prefix_id: str | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid metadata at the queue boundary."""

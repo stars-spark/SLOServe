@@ -1,0 +1,87 @@
+# Dual V100S (32 GB) + Qwen2.5-7B-Instruct + Azure Trace + Multi-Replica Routing template
+backend:
+  base_url: http://127.0.0.1:8000/v1
+  model: Qwen/Qwen2.5-7B-Instruct
+  model_revision: "a09a35458c702b33eeacc393d103063234e8bc28"
+  tokenizer_revision: "a09a35458c702b33eeacc393d103063234e8bc28"
+  request_timeout_s: 120.0
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  gpu_memory_utilization: 0.88
+  max_model_len: 4096
+  max_num_seqs: 32
+  enable_chunked_prefill: true
+  enable_prefix_caching: true
+  dtype: float16
+  enforce_eager: true
+
+router:
+  policy: slo_aware
+  listen_host: 127.0.0.1
+  listen_port: 8080
+  max_in_flight: 16
+  queue_capacity: 256
+
+routing:
+  policy: slo_hybrid
+  prefix_lru_capacity: 256
+  prefix_overload_margin: 2
+  soft_isolate_batch: true
+  replicas:
+    - replica_id: replica-gpu0
+      base_url: http://127.0.0.1:8000/v1
+      max_in_flight: 8
+    - replica_id: replica-gpu1
+      base_url: http://127.0.0.1:8001/v1
+      max_in_flight: 8
+
+slo_aware:
+  input_token_seconds: 0.0004
+  output_token_seconds: 0.025
+  cost_weight: 0.2
+  slack_weight: 0.6
+  waiting_weight: 0.2
+  aging_threshold_s: 15.0
+
+workload:
+  arrival_process: trace
+  request_rate_rps: 4.0
+  total_requests: 300
+  interactive_fraction: 0.5
+  random_seed: 20250825
+  warmup_requests: 10
+  repetitions: 3
+  trace:
+    trace_path: /home/lzd/lijiale/datasets/azure_coding_400.jsonl
+    rate_scale: 1.0
+    max_input_tokens: 3072
+    max_output_tokens: 1024
+    force_exact_output_tokens: true
+    prefix_pool_size: 16
+    prefix_reuse_probability: 0.5
+  interactive:
+    input_tokens:
+      minimum: 64
+      maximum: 1024
+    output_tokens:
+      minimum: 16
+      maximum: 256
+    ttft_slo_ms: 1500.0
+    end_to_end_slo_ms: 10000.0
+  batch:
+    input_tokens:
+      minimum: 512
+      maximum: 3072
+    output_tokens:
+      minimum: 128
+      maximum: 1024
+    ttft_slo_ms: 10000.0
+    end_to_end_slo_ms: 120000.0
+
+metrics:
+  output_directory: results/raw/expN-v100-multi
+  gpu_sample_interval_s: 1.0
+  save_jsonl: true
+  save_csv: true

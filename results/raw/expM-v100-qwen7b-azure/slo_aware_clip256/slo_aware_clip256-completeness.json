@@ -1,0 +1,160 @@
+{
+  "scope_note": "仅管线验证，不作策略性能比较",
+  "request_scope": "formal requests only; warmup records are persisted but excluded",
+  "metrics": {
+    "ttft_p50_s": {
+      "value": 16.454138193279505,
+      "missing_reason": null
+    },
+    "ttft_p95_s": {
+      "value": 34.72903701663017,
+      "missing_reason": null
+    },
+    "ttft_p99_s": {
+      "value": 39.38944914191961,
+      "missing_reason": null
+    },
+    "tpot_p50_s": {
+      "value": 0.026407336458271626,
+      "missing_reason": null
+    },
+    "tpot_p95_s": {
+      "value": 0.02705237506888807,
+      "missing_reason": null
+    },
+    "tpot_p99_s": {
+      "value": 0.02862849086523056,
+      "missing_reason": null
+    },
+    "end_to_end_p50_s": {
+      "value": 19.650332640856504,
+      "missing_reason": null
+    },
+    "end_to_end_p95_s": {
+      "value": 41.20379085093737,
+      "missing_reason": null
+    },
+    "end_to_end_p99_s": {
+      "value": 45.224955171346664,
+      "missing_reason": null
+    },
+    "queue_wait_p50_s": {
+      "value": 16.39225820079446,
+      "missing_reason": null
+    },
+    "queue_wait_p95_s": {
+      "value": 34.666712548583746,
+      "missing_reason": null
+    },
+    "queue_wait_p99_s": {
+      "value": 39.32722960785031,
+      "missing_reason": null
+    },
+    "formal_request_count": {
+      "value": 60,
+      "missing_reason": null
+    },
+    "token_throughput_per_s": {
+      "value": 140.26242954402963,
+      "missing_reason": null
+    },
+    "success_count": {
+      "value": 60,
+      "missing_reason": null
+    },
+    "error_count": {
+      "value": 0,
+      "missing_reason": null
+    },
+    "timeout_count": {
+      "value": 0,
+      "missing_reason": null
+    },
+    "cancelled_count": {
+      "value": 0,
+      "missing_reason": null
+    },
+    "rejected_count": {
+      "value": 0,
+      "missing_reason": null
+    },
+    "clip_applied_count": {
+      "value": 5,
+      "missing_reason": null
+    },
+    "clip_applied_rate": {
+      "value": 0.08333333333333333,
+      "missing_reason": null
+    },
+    "realized_truncation_count": {
+      "value": 5,
+      "missing_reason": null
+    },
+    "realized_truncation_rate": {
+      "value": 0.08333333333333333,
+      "missing_reason": null
+    },
+    "mean_cap_reduction_tokens": {
+      "value": 143.4,
+      "missing_reason": null
+    },
+    "terminal_count_matches_request_count": {
+      "value": true,
+      "missing_reason": null
+    },
+    "longest_queue_wait_s": {
+      "value": 39.32722960785031,
+      "missing_reason": null
+    },
+    "queue_wait_mean_s": {
+      "value": 16.394206045381726,
+      "missing_reason": null
+    },
+    "slo_overall": {
+      "value": {
+        "request_count": 60,
+        "met_count": 5,
+        "rate": 0.08333333333333333
+      },
+      "missing_reason": null
+    },
+    "slo_attainment_gap": {
+      "value": 0.0,
+      "missing_reason": null
+    },
+    "jain_fairness_index": {
+      "value": 1.0,
+      "missing_reason": null
+    },
+    "slo_interactive": {
+      "value": {
+        "request_count": 48,
+        "met_count": 4,
+        "rate": 0.08333333333333333
+      },
+      "missing_reason": null
+    },
+    "slo_batch": {
+      "value": {
+        "request_count": 12,
+        "met_count": 1,
+        "rate": 0.08333333333333333
+      },
+      "missing_reason": null
+    }
+  },
+  "gpu": {
+    "utilization_percent": {
+      "value": null,
+      "missing_reason": "未采集（无采样器，留待 7a-3/7b）"
+    },
+    "memory_used_mib": {
+      "value": null,
+      "missing_reason": "未采集（无采样器，留待 7a-3/7b）"
+    },
+    "power_w": {
+      "value": null,
+      "missing_reason": "未采集（无采样器，留待 7a-3/7b）"
+    }
+  }
+}

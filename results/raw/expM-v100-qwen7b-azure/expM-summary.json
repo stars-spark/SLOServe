@@ -1,0 +1,62 @@
+[
+  {
+    "label": "fcfs",
+    "success": 60,
+    "total": 60,
+    "tok_per_s": 141.34,
+    "ttft_p50_s": 14.423,
+    "ttft_p99_s": 43.684,
+    "e2e_p99_s": 49.848,
+    "qwait_mean_s": 16.507,
+    "slo_overall": 0.183,
+    "slo_interactive": 0.104,
+    "slo_batch": 0.5,
+    "jain_fairness": 0.7,
+    "clip_rate": 0.0
+  },
+  {
+    "label": "static_priority",
+    "success": 60,
+    "total": 60,
+    "tok_per_s": 137.71,
+    "ttft_p50_s": 13.941,
+    "ttft_p99_s": 42.3,
+    "e2e_p99_s": 51.666,
+    "qwait_mean_s": 15.841,
+    "slo_overall": 0.1,
+    "slo_interactive": 0.104,
+    "slo_batch": 0.083,
+    "jain_fairness": 0.988,
+    "clip_rate": 0.0
+  },
+  {
+    "label": "slo_aware",
+    "success": 60,
+    "total": 60,
+    "tok_per_s": 141.44,
+    "ttft_p50_s": 16.451,
+    "ttft_p99_s": 43.696,
+    "e2e_p99_s": 49.806,
+    "qwait_mean_s": 16.854,
+    "slo_overall": 0.083,
+    "slo_interactive": 0.083,
+    "slo_batch": 0.083,
+    "jain_fairness": 1.0,
+    "clip_rate": 0.0
+  },
+  {
+    "label": "slo_aware_clip256",
+    "success": 60,
+    "total": 60,
+    "tok_per_s": 140.26,
+    "ttft_p50_s": 16.454,
+    "ttft_p99_s": 39.389,
+    "e2e_p99_s": 45.225,
+    "qwait_mean_s": 16.394,
+    "slo_overall": 0.083,
+    "slo_interactive": 0.083,
+    "slo_batch": 0.083,
+    "jain_fairness": 1.0,
+    "clip_rate": 0.083
+  }
+]

@@ -49,6 +49,16 @@ class ArrivalProcess(StrEnum):
     FIXED = "fixed"
     POISSON = "poisson"
     BURST = "burst"
+    TRACE = "trace"
+
+
+class RoutingPolicyName(StrEnum):
+    """Multi-replica routing policies."""
+
+    ROUND_ROBIN = "round_robin"
+    LEAST_LOAD = "least_load"
+    PREFIX_AWARE = "prefix_aware"
+    SLO_HYBRID = "slo_hybrid"
 
 
 class LengthModel(StrEnum):
@@ -118,6 +128,32 @@ class RouterConfig(StrictModel):
     listen_port: int = Field(ge=1, le=65535)
     max_in_flight: int = Field(ge=1)
     queue_capacity: int = Field(ge=1)
+
+
+class ReplicaEndpointConfig(StrictModel):
+    """One vLLM replica endpoint managed by the multi-replica router."""
+
+    replica_id: str = Field(min_length=1)
+    base_url: str = Field(min_length=1)
+    max_in_flight: int = Field(default=4, ge=1)
+
+
+class RoutingConfig(StrictModel):
+    """Multi-replica routing settings; dormant when ``replicas`` is empty."""
+
+    policy: RoutingPolicyName = RoutingPolicyName.ROUND_ROBIN
+    replicas: tuple[ReplicaEndpointConfig, ...] = ()
+    prefix_lru_capacity: int = Field(default=256, ge=1)
+    prefix_overload_margin: int = Field(default=2, ge=0)
+    soft_isolate_batch: bool = True
+
+    @model_validator(mode="after")
+    def unique_replica_ids(self) -> RoutingConfig:
+        """Reject duplicate replica identifiers."""
+        ids = [replica.replica_id for replica in self.replicas]
+        if len(set(ids)) != len(ids):
+            raise ValueError("routing.replicas must have unique replica_id values")
+        return self
 
 
 class AdmissionControlConfig(StrictModel):
@@ -321,6 +357,18 @@ class RealisticLengthConfig(StrictModel):
         return self
 
 
+class TraceWorkloadConfig(StrictModel):
+    """Real-world workload trace replay settings (e.g., Azure LLM Trace / BurstGPT)."""
+
+    trace_path: Path
+    rate_scale: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    max_input_tokens: int = Field(default=4096, ge=1)
+    max_output_tokens: int = Field(default=2048, ge=1)
+    force_exact_output_tokens: bool = True
+    prefix_pool_size: int = Field(default=0, ge=0)
+    prefix_reuse_probability: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class WorkloadConfig(StrictModel):
     """Reproducible workload generation settings."""
 
@@ -335,6 +383,7 @@ class WorkloadConfig(StrictModel):
     batch: RequestProfileConfig
     length_model: LengthModel = LengthModel.UNIFORM_CAP
     realistic_length: RealisticLengthConfig | None = None
+    trace: TraceWorkloadConfig | None = None
 
     @model_validator(mode="after")
     def realistic_model_has_configuration(self) -> WorkloadConfig:
@@ -342,6 +391,25 @@ class WorkloadConfig(StrictModel):
         if self.length_model is LengthModel.REALISTIC and self.realistic_length is None:
             raise ValueError("realistic length model requires realistic_length")
         return self
+
+    @model_validator(mode="after")
+    def trace_arrival_has_configuration(self) -> WorkloadConfig:
+        """Require trace settings when arrival_process is trace."""
+        if self.arrival_process is ArrivalProcess.TRACE and self.trace is None:
+            raise ValueError("trace arrival process requires workload.trace")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_without_dormant_trace(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Omit trace when unused so legacy config hashes remain unchanged."""
+        serialized: dict[str, object] = handler(self)
+        if info.mode == "json" and self.trace is None:
+            serialized.pop("trace", None)
+        return serialized
 
 
 class MetricsConfig(StrictModel):
@@ -366,10 +434,23 @@ class ExperimentConfig(StrictModel):
     backend: BackendConfig
     server: ServerConfig
     router: RouterConfig
+    routing: RoutingConfig = RoutingConfig()
     admission: AdmissionControlConfig = AdmissionControlConfig()
     slo_aware: SloAwareConfig
     workload: WorkloadConfig
     metrics: MetricsConfig
+
+    @model_serializer(mode="wrap")
+    def serialize_without_dormant_routing(
+        self,
+        handler: SerializerFunctionWrapHandler,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Omit dormant routing defaults so single-replica config hashes stay stable."""
+        serialized: dict[str, object] = handler(self)
+        if info.mode == "json" and not self.routing.replicas:
+            serialized.pop("routing", None)
+        return serialized
 
     @model_validator(mode="after")
     def server_matches_backend_url(self) -> ExperimentConfig:
