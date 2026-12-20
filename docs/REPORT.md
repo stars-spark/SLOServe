@@ -339,6 +339,105 @@ here than they did there.
 
 ![Clipping trade-off](../results/figures/clipping-tradeoff.png)
 
+### M. Two-V100S extension: real traces, multi-replica routing, and three-tier defense
+
+This section is a separate hardware/workload track from sections B–L and its absolute latencies are
+not comparable with them. It runs on `seu` with 2× Tesla V100S-PCIE-32GB (32 GB each),
+`Qwen/Qwen2.5-7B-Instruct` (FP16), vLLM `0.6.6.post1` on PyTorch `2.5.1+cu124`, and an Azure LLM
+Inference Trace slice (`azure_conv_400.jsonl` / `azure_coding_400.jsonl`, 400 entries, prepared by
+`scripts/prepare_trace.py`). Because V100S does not support FlashAttention-2 and this vLLM/XFormers
+combination crashed repeatedly with `--enable-prefix-caching` under load
+(`MQLLMEngine died`), the servers run with `--dtype half --enforce-eager` and prefix caching
+disabled. `max_model_len=4096`, `max_num_seqs=32`, and `gpu_memory_utilization=0.80`.
+
+ExpM, ExpN, and ExpO are exploratory single-seed runs of 60 measured requests; they are used to
+locate effects, not to support statistical claims. ExpP is the controlled comparison: 100 measured
+requests per seed and 3 seeds per arm at two load levels. Each run uses the trace's real arrival
+timestamps with a `rate_scale` factor (larger values compress time and raise the offered rate).
+
+For ExpM and ExpN the HTTP backend still sent a fixed short prompt, so prefill work and KV-cache
+reuse did not reflect the trace's token counts. ExpO and ExpP set `materialize_prompt=True`: the
+router builds a deterministic prompt with the trace's target input length and, when a `prefix_id`
+is present, a shared prefix portion. Output lengths are forced to the requested target by matching
+`min_tokens` and `max_tokens`. ExpO (Azure Coding, `rate_scale=8.0`) showed that routing policies
+only begin to separate once prompts are materialized: `prefix_aware` reached interactive SLO
+0.727 versus 0.667 for `slo_hybrid` and 0.697 for `round_robin`, with TTFT P99 6.55 s versus 6.57 s
+and 6.83 s. ExpN, using short fixed prompts at `rate_scale=2.0` (Azure Conv, 60 requests), had all
+four routing policies within 0.01 of interactive SLO 0.438 and TTFT P50 3.23–3.44 s; the only clear
+effect there was the hardware expansion itself (about 1.86× output throughput and a 65% lower TTFT
+P99 than a single replica). These runs motivate the trace replay and prompt materialization now in
+the code; they are not evidence that the routing policies are equivalent in general.
+
+#### Three-tier overload defense (ExpP)
+
+ExpP compares four overload behaviors in the external router:
+
+- `baseline_slo_aware`: SLO-aware admission with `prefix_aware` routing, no clipping, no early
+  rejection.
+- `mooncake_early_reject`: a class-blind predictive early-rejection rule that rejects a request when
+  its estimated TTFT exceeds its TTFT SLO by a margin. It emulates the shape of Mooncake-style
+  early rejection; it is **not** a run of the Mooncake system.
+- `clip_only`: adaptive output clipping based on live pool congestion, with no early rejection.
+- `sloserve_3tier`: clipping first, then class-aware early rejection that only drops **batch**
+  requests. Clipping is evaluated before rejection so that a marginally overloaded request can be
+  rescued rather than discarded.
+
+Metrics not defined elsewhere: `goodput` is SLO-met formal requests divided by the run's wall-clock
+window; rejecting traffic shortens that window, so goodput rises for reasons other than serving more
+requests and must be read together with token utility. `token utility` is realized output tokens
+divided by requested output tokens across formal requests (a rejected request realizes zero).
+`early-reject` and `clip rate` are fractions of formal requests. Values are mean ± std over 3 seeds.
+
+| load | mode | interactive SLO | overall SLO | goodput (req/s) | TTFT P50 (s) | TTFT P99 (s) | E2E P99 (s) | early-reject | clip rate | token utility |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rs=1.5 | baseline_slo_aware | 0.406 ± 0.000 | 0.310 ± 0.000 | 0.395 ± 0.000 | 5.11 | 43.07 ± 0.18 | 51.69 ± 0.03 | 0.000 | 0.000 | 1.000 ± 0.000 |
+| rs=1.5 | mooncake_early_reject | 0.078 ± 0.000 | 0.190 ± 0.000 | 0.552 ± 0.000 | 0.23 | 0.54 ± 0.00 | 11.39 ± 0.01 | 0.810 | 0.000 | 0.218 ± 0.000 |
+| rs=1.5 | clip_only | 0.516 ± 0.000 | 0.390 ± 0.000 | 0.862 ± 0.002 | 2.39 | 16.78 ± 0.17 | 20.27 ± 0.27 | 0.000 | 0.590 | 0.553 ± 0.000 |
+| rs=1.5 | sloserve_3tier | 0.516 ± 0.000 | 0.390 ± 0.000 | 1.199 ± 0.000 | 1.45 | 14.73 ± 0.01 | 18.25 ± 0.01 | 0.250 | 0.590 | 0.394 ± 0.000 |
+| rs=3.0 | baseline_slo_aware | 0.219 ± 0.000 | 0.150 ± 0.000 | 0.193 ± 0.000 | 16.07 | 54.69 ± 0.21 | 64.40 ± 0.36 | 0.000 | 0.000 | 1.000 ± 0.000 |
+| rs=3.0 | mooncake_early_reject | 0.016 ± 0.000 | 0.130 ± 0.000 | 0.574 ± 0.000 | 0.25 | 0.57 ± 0.00 | 11.19 ± 0.00 | 0.870 | 0.000 | 0.167 ± 0.000 |
+| rs=3.0 | clip_only | 0.266 ± 0.000 | 0.180 ± 0.000 | 0.404 ± 0.001 | 10.48 | 28.32 ± 0.01 | 31.75 ± 0.15 | 0.000 | 0.620 | 0.549 ± 0.000 |
+| rs=3.0 | sloserve_3tier | 0.266 ± 0.000 | 0.180 ± 0.000 | 0.532 ± 0.000 | 6.33 | 18.10 ± 0.01 | 21.31 ± 0.01 | 0.200 | 0.620 | 0.422 ± 0.000 |
+
+![ExpP Pareto, rate_scale 1.5](../results/figures/expP-rs1.5-pareto.png)
+
+![ExpP Pareto, rate_scale 3.0](../results/figures/expP-rs3.0-pareto.png)
+
+Three findings survive across both load levels. First, **class-blind early rejection is actively
+harmful under mixed SLOs**. Because interactive requests have the tighter TTFT SLO, a rule that
+rejects any request whose predicted TTFT misses its own SLO discards the interactive class first:
+81% (rs=1.5) and 87% (rs=3.0) of all requests are rejected, interactive SLO falls to 0.078 and
+0.016, and token utility falls to 0.218 and 0.167. The survivors' low TTFT P99 does not compensate
+for the work that was thrown away. Second, **output clipping is the main lever on SLO and latency**:
+it raises interactive SLO from 0.406 to 0.516 at rs=1.5 and from 0.219 to 0.266 at rs=3.0, and cuts
+TTFT P99 from 43.07 s to 16.78 s and from 54.69 s to 28.32 s, at token utilities of 0.553 and
+0.549. Third, **the class-aware three-tier policy matches clipping on SLO but further improves tail
+latency and goodput at a utility cost**: at rs=1.5 it lowers TTFT P99 by 12.2% and E2E P99 by 10.0%
+relative to `clip_only` while raising goodput from 0.862 to 1.199 req/s; at rs=3.0 the corresponding
+reductions are 36.1% and 32.9%, with goodput rising from 0.404 to 0.532 req/s. This comes from
+dropping batch traffic (25% and 20% of requests), so token utility drops from 0.553 to 0.394 and
+from 0.549 to 0.422. The three-tier policy does **not** raise interactive SLO above `clip_only` at
+either load; its contribution is protecting interactive work from class-blind rejection and
+reducing tail latency under deep overload.
+
+An earlier version of the wrapper checked early rejection before clipping and used the class-blind
+rule for the three-tier arm. At `rate_scale=3.0` it rejected 85% of requests and collapsed
+interactive SLO to 0.018; that run is retained under
+`results/raw/expP-v100-3tier-pareto/` as a negative iteration and is superseded by the table above.
+
+**Integration boundary.** The `cpp/` tree contains a C++20 implementation of the SLO score, aging,
+the three-tier defense, and the PD/KV-aware router; its unit tests and a 10,000-iteration
+selection+route+defense microbenchmark pass (P99 ≈ 0.5 µs for a 32-request selection on the local
+GCC 15.2 build). The end-to-end ExpP runs above use the Python reference wrapper, not the C++ core.
+A true Mooncake PD-disaggregated run was not executed: vLLM 0.6.6 exposes a `MooncakeConnector`, but
+the lab environment does not have the required `mooncake_vllm_adaptor` package, and both replicas in
+ExpN/ExpO/ExpP are homogeneous full-model instances. `scripts/serve_mooncake_1p1d.sh` is a launch
+template for that future step, not an executed result. The three seeds also share the trace's fixed
+arrival timestamps; the seed changes prefix assignment, so the very small standard deviations
+measure vLLM/prefix variation rather than independent arrival realizations. These boundaries rule
+out a strong claim that the system's SLO behavior generalizes to production traffic or to true PD
+disaggregation.
+
 ## 5. Discussion
 
 ### Balanced-optimum positioning

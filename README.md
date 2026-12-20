@@ -7,9 +7,11 @@ internal token scheduler. This keeps the layer applicable to any OpenAI-compatib
 makes the boundary an honest one: all measured effects come from external ordering, not from
 changing how the engine batches tokens.
 
-The goal is a single-GPU study of scheduling policy: given the same real engine and workload,
-how do different admission/ordering policies trade off SLO attainment, latency, throughput,
-fairness, and rejection?
+The original goal is a single-GPU study of scheduling policy: given the same real engine and
+workload, how do different admission/ordering policies trade off SLO attainment, latency,
+throughput, fairness, and rejection? A later extension adds multi-replica routing, real-trace
+replay, a C++20 hot-path core, and a three-tier overload defense; those are described below and in
+[`docs/REPORT.md`](docs/REPORT.md).
 
 ## What it does
 
@@ -29,6 +31,21 @@ fairness, and rejection?
   request-level JSONL/CSV, completeness reports, config hashes, environment metadata, and aggregate
   `sweep-results.csv`/`.json` under `results/raw/`. Every number in this repo is reproducible from
   that saved data.
+- **Multi-replica routing (extension)**: `routing.policy` selects `round_robin`, `least_load`,
+  `prefix_aware`, or `slo_hybrid` across a pool of vLLM replicas. Request records retain the chosen
+  replica, the router-side prefix-hit estimate, and the in-flight count at dispatch.
+- **Real trace replay (extension)**: `workload.arrival_process: trace` replays prepared Azure LLM
+  Trace / BurstGPT JSONL with `rate_scale`, token clamping, and optional shared-prefix injection.
+  `scripts/prepare_trace.py` converts the raw CSVs; the HTTP backend can materialize prompts whose
+  length matches the trace entry.
+- **C++20 hot-path core (extension)**: `cpp/` contains the SLO scoring, aging, three-tier defense,
+  and PD/KV-aware router behind a C API, with unit tests and a microbenchmark. It is not yet wired
+  into the Python benchmark path.
+
+Two-V100S experiments with `Qwen/Qwen2.5-7B-Instruct` and Azure traces (ExpM–ExpP) are summarized
+in section M of the report. The three-tier result is deliberately bounded: the tested policies are
+external routing/admission policies over homogeneous replicas; true Mooncake PD disaggregation was
+not run because the installed vLLM lacks the `mooncake_vllm_adaptor` package.
 
 ## What was tested, and what was found
 
@@ -99,6 +116,10 @@ RTX 4080 Laptop GPU (12 GB) · `Qwen/Qwen3-0.6B` (revision `c1899de2…`) · vLL
 torch 2.13.0+cu130 · CPython 3.11.14 · [`uv`](https://docs.astral.sh/uv/). vLLM runs under native
 Ubuntu (not Windows).
 
+The extension experiments use a separate environment: 2× Tesla V100S 32 GB, `Qwen/Qwen2.5-7B-Instruct`,
+vLLM `0.6.6.post1` on PyTorch `2.5.1+cu124`, FP16, XFormers, and Azure LLM Inference Trace slices.
+See section M of the report for the exact server flags and the prefix-caching limitation.
+
 ## Reproducing the experiments
 
 ```bash
@@ -130,15 +151,33 @@ uv run python scripts/plot_week3_extra.py
 uv run python scripts/analyze_expkb.py
 ```
 
+Prepare a standard trace JSONL and build/test the C++20 core:
+
+```bash
+python scripts/prepare_trace.py \
+  --input datasets/azure_llm_trace/conv.csv \
+  --output datasets/azure_conv_400.jsonl --limit 400
+cmake -S cpp -B cpp/build -G Ninja
+cmake --build cpp/build
+./cpp/build/sloserve_core_tests
+```
+
+The extension experiments are driven by `scripts/run_expm_v100.py` (single replica),
+`scripts/run_expn_multi_v100.py` (routing comparison, add `--materialize-prompt`),
+`scripts/run_expp_paper_v100.py` (three-tier defense, 3 seeds × 100 requests), and plotted with
+`scripts/plot_expp.py`. They require an already-running vLLM endpoint; see the reason above for
+why the tested V100S configuration disables prefix caching.
+
 ## Repository layout
 
 ```text
 configs/                  Versioned experiment + server + sweep configurations
-src/sloserve/router/      Request models and the scheduling-policy interface + policies
-src/sloserve/workload/    Arrival processes, request generation, length predictor, HTTP backend
+src/sloserve/router/      Request models, scheduling policies, multi-replica pool and routing policies
+src/sloserve/workload/    Arrival processes, trace replay, request generation, HTTP backend
 src/sloserve/experiments/ Benchmark runner, correctness/starvation runner, sweep harness
 src/sloserve/analysis/    Metrics aggregation and plotting
-scripts/                  serve.sh and figure regeneration
+cpp/                      C++20 hot-path core (C API), unit tests, and microbenchmark
+scripts/                  Server launchers, trace preparation, experiment drivers, figure regeneration
 results/raw/              Retained per-run request-level data and aggregate CSV/JSON
 results/figures/          Figures regenerated from results/raw/
 docs/                     REPORT.md (technical report), LEARNING_NOTES.md (lab notebook), progress

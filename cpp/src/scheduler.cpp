@@ -77,13 +77,6 @@ DefenseDecision ThreeTierDefense::evaluate(
     out.effective_max_output_tokens = req.max_output_tokens;
     out.est_ttft_s = est_ttft_s;
 
-    // Level 3: Mooncake-style predictive Early Rejection under extreme TTFT overload.
-    if (config_.early_reject_enabled &&
-        est_ttft_s > req.ttft_slo_s * config_.early_reject_ttft_margin) {
-        out.action = DefenseAction::EARLY_REJECT;
-        return out;
-    }
-
     // Level 2: Adaptive Output Clipping to compress E[S^2] without dropping requests.
     if (config_.clip_enabled) {
         int32_t active_cap = std::numeric_limits<int32_t>::max();
@@ -95,12 +88,20 @@ DefenseDecision ThreeTierDefense::evaluate(
         if (active_cap < req.max_output_tokens) {
             out.action = DefenseAction::CLIP;
             out.effective_max_output_tokens = active_cap;
-            return out;
         }
     }
 
-    // Level 1: Normal SLO-aware admission.
-    out.action = DefenseAction::ADMIT;
+    // Level 3: Mooncake-style predictive Early Rejection under extreme TTFT overload.
+    // Runs after clipping so clipping can rescue requests that are only marginally over SLO.
+    if (config_.early_reject_enabled &&
+        est_ttft_s > req.ttft_slo_s * config_.early_reject_ttft_margin &&
+        (!config_.early_reject_batch_only ||
+         req.request_class == RequestClass::BATCH)) {
+        out.action = DefenseAction::EARLY_REJECT;
+        return out;
+    }
+
+    // Level 1: Normal SLO-aware admission (or clipped admission when only Level 2 fired).
     return out;
 }
 

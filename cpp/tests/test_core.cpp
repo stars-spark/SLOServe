@@ -25,6 +25,7 @@ static void test_slo_scheduler_and_aging() {
         .ttft_slo_s = 10.0,
         .input_tokens = 2048,
         .max_output_tokens = 512,
+        .prefix_id = std::nullopt,
     };
     RequestMeta inter{
         .request_id = "i1",
@@ -35,6 +36,7 @@ static void test_slo_scheduler_and_aging() {
         .ttft_slo_s = 1.5,
         .input_tokens = 128,
         .max_output_tokens = 64,
+        .prefix_id = std::nullopt,
     };
 
     // At t=2.0s, interactive has tighter slack and wins.
@@ -56,6 +58,7 @@ static void test_three_tier_defense() {
         .ttft_slo_s = 2.0,
         .input_tokens = 512,
         .max_output_tokens = 1024,
+        .prefix_id = std::nullopt,
     };
 
     // Level 1: low queue, low est_ttft -> ADMIT
@@ -68,9 +71,24 @@ static void test_three_tier_defense() {
     assert(d2.action == DefenseAction::CLIP);
     assert(d2.effective_max_output_tokens == 512);
 
-    // Level 3: extreme TTFT overload -> EARLY_REJECT
+    // Level 3: extreme TTFT overload -> EARLY_REJECT (batch request)
     auto d3 = defense.evaluate(req, 15.0, 3.0);
     assert(d3.action == DefenseAction::EARLY_REJECT);
+
+    // Class-aware early rejection (batch-only) must not reject interactive requests.
+    RequestMeta interactive = req;
+    interactive.request_id = "i0";
+    interactive.request_class = RequestClass::INTERACTIVE;
+    interactive.ttft_slo_s = 1.5;
+    auto d4 = defense.evaluate(interactive, 15.0, 3.0);
+    assert(d4.action == DefenseAction::CLIP);
+
+    // Class-blind mode rejects the interactive request as well.
+    ThreeTierConfig class_blind_cfg;
+    class_blind_cfg.early_reject_batch_only = false;
+    ThreeTierDefense class_blind_defense(class_blind_cfg);
+    auto d5 = class_blind_defense.evaluate(interactive, 15.0, 3.0);
+    assert(d5.action == DefenseAction::EARLY_REJECT);
 }
 
 static void test_mooncake_pd_router_1p1d_and_kv_hit() {

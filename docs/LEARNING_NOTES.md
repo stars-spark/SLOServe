@@ -1444,3 +1444,62 @@ default。若 fast 高负载明显更优且低负载 CPU 仍为零截断，则�
 
 在 Batch 4 完成 lock、Ruff、parity、legacy hash 与旧 expK-B 分析重放后，才可进入真实 GPU 语义
 smoke。正式 expL 数据不存在时，分析脚本应因缺 24 点事实而失败，不能用合成结果代替。
+
+## 2026-12-20 — 双 V100S + Qwen2.5-7B + Azure Trace：多副本路由与三级过载防线
+
+### 要解决的问题与为什么需要
+
+单卡 RTX 4080 + Qwen3-0.6B 的结论无法说明调度器在真实大模型、真实长上下文和突发到达下的
+行为。需要把项目扩到两卡 V100S、7B 模型和 Azure LLM Trace，并检验一个候选的三级过载防线：
+先做自适应输出截断（CLI），再把剩余过载交给预测性 Early Rejection（ER）处理。原有外置层的
+核心卖点是“不碰 vLLM 内部调度”，扩展必须保持这一边界，不能用引擎内部改动制造收益。
+
+### 关键代码、方法与命令
+
+- 多副本路由：`router/pool.py` 维护每个副本的在途请求、prompt/decode token 估算与 prefix LRU；
+  `router/routing.py` 实现 `round_robin`、`least_load`、`prefix_aware` 与 `slo_hybrid`；
+  `workload/multi_backend.py` 把 `ReplicaEndpointConfig` 的遥测汇总回请求记录。配置向后兼容：
+  `routing.replicas` 为空时序列化省略 `routing`，旧 config hash 不变。
+- 真实 Trace：`workload/trace.py` 读标准 JSONL；`prepare_trace.py` 把 Azure `code.csv` /
+  `conv.csv` 清洗并截到 400 条。`workload/generator.py` 在 `arrival_process: trace` 下用 trace 的
+  `input_tokens` / `output_tokens`，并可注入确定性 prefix 池。
+- 真实长 Prompt：`workload/http_backend.py` 的 `materialize_prompt=True` 按 `input_tokens` 与
+  `prefix_id` 构造确定性 prompt；否则 vLLM 看到的是固定短句，prefill 与 KV 复用都不会真实发生。
+- C++20 热路径：`cpp/` 实现 `SloScheduler`、`ThreeTierDefense`、`MooncakePdRouter` 与
+  `SimulatedKvStoreClient`，C ABI 在 `cpp/src/c_api.cpp`。`seu` 的 GCC 不支持 `-std=c++20`，用
+  `-std=c++2a` 编译并通过单测；本机 GCC 15.2 用 `-std=c++20` 构建通过。
+- 论文级对照：`scripts/run_expp_paper_v100.py` 比较 baseline / class-blind ER / clip-only /
+  3-tier，两个负载 `rate_scale=1.5, 3.0`，3 seed × 100 条有效请求；`scripts/plot_expp.py` 从
+  `expP-aggregate.json` 生成 mean±std 表和 Pareto 图。
+
+### 成功信号、失败诊断与实际结果
+
+- C++ 单测：`ALL_CPP_CORE_TESTS_PASSED`；10,000 次“调度 + 路由 + 三级防线”决策在本机
+  `p50=0.484 µs, p99=0.513 µs`（`seu` 上旧一版为 `p50=0.363 µs, p99=0.399 µs`）。
+- 两卡 V100S + Qwen2.5-7B：`--enable-prefix-caching` 在该 vLLM 0.6.6.post1 + XFormers 组合下反复
+  `MQLLMEngine died`，关闭 prefix caching 并将 `gpu_memory_utilization` 调到 0.80 后 60/60、
+  100/100 请求全部完成。此平台限制必须随结果一起报告，因为它删掉了 prefix-aware 路由原本想验证
+  的 KV 复用机制。
+- ExpN 用固定短 prompt 时，roadmap 里的四种路由几乎没有差异（interactive SLO 均 0.438）。
+  打开 `materialize_prompt` 后（ExpO，Azure Coding，60 条）`prefix_aware` 的 interactive SLO
+  0.727 高于 `round_robin` 0.697 与 `slo_hybrid` 0.667，说明差异来自长 prompt 的 prefill/KV
+  效应，而不是标签。
+- ExpP 第一版三级防线把 ER 放在截断之前，且对两类请求统一按各自 TTFT SLO 触发 ER。结果
+  interactive 请求的 TTFT SLO 更紧，被优先拒绝：`rate_scale=3.0` 时 85% 请求被拒、interactive
+  SLO 0.018。该负结果保留在 `results/raw/expP-v100-3tier-pareto/`。修正后改为先截断、再只拒绝
+  batch 的 ER，interactive SLO 恢复到与 `clip_only` 相同（rs=1.5 为 0.516，rs=3.0 为 0.266），
+  TTFT P99 相对 `clip_only` 再降 12.2% / 36.1%，但 token utility 从 0.553/0.549 降到
+  0.394/0.422，因为丢掉了 batch。三种子实测的 std 极小，原因是 trace 时间戳固定、seed 只改
+  prefix 选取；这不是独立的到达过程重采样，不能据此声称统计显著性。
+- 真实 Mooncake PD 分离未做成：vLLM 0.6.6 有 `MooncakeConnector`，但环境缺
+  `mooncake_vllm_adaptor`；`scripts/serve_mooncake_1p1d.sh` 只是启动模板。ExpP 的两副本都是完整
+  模型同构实例。C++ 核心也未接入 Python 的端到端路径；ExpP 用的是 Python 参考实现。
+
+### 下一步
+
+1. 在带 `mooncake_vllm_adaptor` 的环境里做真正的 1P1D（`MooncakeConnector`，TCP 后端），验证
+   peer 传输后 KV 命中与 TTFT/TPOT 的真实变化；当前的结果只能算同构双副本外置调度。
+2. 让 seed 对应不同的 trace 窗口或不同到达抖动，而不是只改 prefix 分配；否则多 seed 的方差
+   不能作为泛化证据。
+3. 把 `cpp/` 的 C API 通过 ctypes/pybind11 接入现有热路径，或者用 C++ 实现完整路由器；只有在
+   端到端路径里量到 Python 开销不可接受时，C++ 才值得付出集成成本。

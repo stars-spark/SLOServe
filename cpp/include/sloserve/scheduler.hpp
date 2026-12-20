@@ -23,6 +23,7 @@ struct ThreeTierConfig {
     std::array<double, 3> clip_queue_thresholds = {2.0, 6.0, 12.0};
     bool early_reject_enabled = true;
     double early_reject_ttft_margin = 1.25;
+    bool early_reject_batch_only = true;
 };
 
 class SloScheduler {
